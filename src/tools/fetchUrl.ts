@@ -1,6 +1,5 @@
-import { Browser, Page } from "playwright";
 import { WebContentProcessor } from "../services/webContentProcessor.js";
-import { BrowserService } from "../services/browserService.js";
+import { browserManager } from "../services/browserManager.js";
 import { FetchOptions } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { validateUrlProtocol } from "../utils/urlValidator.js";
@@ -83,7 +82,7 @@ export async function fetchUrl(args: any) {
   validateUrlProtocol(url);
 
   const options: FetchOptions = {
-    timeout: Number(args?.timeout) || 30000,
+    timeout: Number(args?.timeout) || 60000,  // 增加到 60 秒
     waitUntil: String(args?.waitUntil || "load") as
       | "load"
       | "domcontentloaded"
@@ -98,40 +97,78 @@ export async function fetchUrl(args: any) {
     debug: args?.debug,
   };
 
-  // Create browser service
-  const browserService = new BrowserService(options);
-
   // Create content processor
   const processor = new WebContentProcessor(options, "[FetchURL]");
-  let browser: Browser | null = null;
-  let page: Page | null = null;
 
-  if (browserService.isInDebugMode()) {
+  if (browserManager.getBrowserService()?.isInDebugMode()) {
     logger.debug(`Debug mode enabled for URL: ${url}`);
   }
 
   try {
-    // Create a stealth browser with anti-detection measures
-    browser = await browserService.createBrowser();
+    // Initialize or reuse browser
+    await browserManager.initialize(options);
 
-    // Create a stealth browser context
-    const { context, viewport } = await browserService.createContext(browser);
+    // Get a new page (new tab)
+    const page = await browserManager.getPage();
 
-    // Create a new page with human-like behavior
-    page = await browserService.createPage(context, viewport);
-
-    // Process page content
-    const result = await processor.processPageContent(page, url);
+    // Navigate to the URL with auto-retry for timeout/connection errors
+    const result = await navigateWithRetry(page, url, processor, options);
 
     return {
       content: [{ type: "text", text: result.content }],
     };
-  } finally {
-    // Clean up resources
-    await browserService.cleanup(browser, page);
+  } catch (error: any) {
+    logger.error(`[FetchURL] Error: ${error.message}`);
+    throw error;
+  }
+}
 
-    if (browserService.isInDebugMode()) {
-      logger.debug(`Browser and page kept open for debugging. URL: ${url}`);
+/**
+ * Navigate to URL with automatic retry on timeout/connection errors
+ * This helps when proxy extensions need time to initialize on new tabs
+ */
+async function navigateWithRetry(
+  page: any,
+  url: string,
+  processor: WebContentProcessor,
+  options: FetchOptions
+): Promise<{ content: string }> {
+  const maxRetries = 2;
+  let attempt = 0;
+
+  while (attempt < maxRetries) {
+    attempt++;
+    logger.info(`[FetchURL] Navigating to ${url} (attempt ${attempt}/${maxRetries})`);
+
+    try {
+      await page.goto(url, {
+        timeout: options.timeout,
+        waitUntil: options.waitUntil,
+      });
+
+      // Process page content
+      const result = await processor.processPageContent(page, url);
+      return { content: result.content };
+    } catch (error: any) {
+      const errorMsg = error.message.toLowerCase();
+      const isRetryableError =
+        errorMsg.includes("timeout") ||
+        errorMsg.includes("timed_out") ||
+        errorMsg.includes("timed out") ||
+        errorMsg.includes("connection") ||
+        errorMsg.includes("net::err_");
+
+      if (isRetryableError && attempt < maxRetries) {
+        logger.warn(`[FetchURL] Navigation failed: ${error.message}. Retrying...`);
+        // Small delay before retry
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        continue;
+      }
+
+      // If not retryable or max retries reached, throw the error
+      throw error;
     }
   }
+
+  throw new Error(`Failed to navigate to ${url} after ${maxRetries} attempts`);
 }

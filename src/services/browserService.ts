@@ -1,6 +1,7 @@
 import { Browser, BrowserContext, Page, chromium } from "playwright";
 import { logger } from "../utils/logger.js";
 import { FetchOptions } from "../types/index.js";
+import { getUserDataDir } from "../config/index.js";
 
 /**
  * Service for managing browser instances with anti-detection features
@@ -8,15 +9,21 @@ import { FetchOptions } from "../types/index.js";
 export class BrowserService {
   private options: FetchOptions;
   private isDebugMode: boolean;
+  private userDataDir: string | undefined;
+  private executablePath: string | undefined;
+  private persistentContext: BrowserContext | null = null;
 
   constructor(options: FetchOptions) {
     this.options = options;
     this.isDebugMode = process.argv.includes("--debug");
-    
+
     // Debug mode from options takes precedence over command line flag
     if (options.debug !== undefined) {
       this.isDebugMode = options.debug;
     }
+
+    // Initialize user data directory from command line argument
+    this.userDataDir = getUserDataDir();
   }
 
   /**
@@ -24,6 +31,13 @@ export class BrowserService {
    */
   public isInDebugMode(): boolean {
     return this.isDebugMode;
+  }
+
+  /**
+   * Check if using persistent context (userDataDir mode)
+   */
+  public isUsingPersistentContext(): boolean {
+    return this.userDataDir !== undefined;
   }
 
   /**
@@ -128,12 +142,57 @@ export class BrowserService {
   }
 
   /**
+   * Get the extensions directory path from command line argument
+   */
+  private getExtensionsPath(): string | undefined {
+    const extArg = process.argv.find((arg) => arg.startsWith("--load-extension="));
+    if (extArg) {
+      return extArg.split("=")[1];
+    }
+    return undefined;
+  }
+
+  /**
    * Create a new stealth browser instance
+   * When userDataDir is specified, uses launchPersistentContext to maintain browser state
    */
   public async createBrowser(): Promise<Browser> {
     const viewport = this.getRandomViewport();
+    const extensionsPath = this.getExtensionsPath();
 
     try {
+      // If userDataDir is specified, use launchPersistentContext for persistent state
+      if (this.userDataDir) {
+        const args: string[] = [
+          '--disable-blink-features=AutomationControlled',
+          '--disable-features=IsolateOrigins,site-per-process',
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-webgl',
+          '--disable-infobars',
+          '--window-size=' + viewport.width + ',' + viewport.height,
+        ];
+
+        // Load extensions if specified
+        if (extensionsPath) {
+          // Both --disable-extensions-except and --load-extension are required
+          args.push('--disable-extensions-except=' + extensionsPath);
+          args.push('--load-extension=' + extensionsPath);
+        }
+
+        const context = await chromium.launchPersistentContext(this.userDataDir, {
+          headless: !this.isDebugMode,
+          channel: 'chromium',
+          args: args
+        });
+        // Store the persistent context for later use
+        this.persistentContext = context;
+        // Return a minimal Browser-like object for compatibility
+        return context.browser() as Browser;
+      }
+
+      // Default: use standard launch without userDataDir
       return await chromium.launch({
         headless: !this.isDebugMode,
         args: [
@@ -181,7 +240,13 @@ export class BrowserService {
    */
   public async createContext(browser: Browser): Promise<{ context: BrowserContext, viewport: {width: number, height: number} }> {
     const viewport = this.getRandomViewport();
-    
+
+    // If we have a persistent context (from launchPersistentContext), use it directly
+    // This preserves cookies, extensions, and browser state
+    if (this.persistentContext) {
+      return { context: this.persistentContext, viewport };
+    }
+
     const context = await browser.newContext({
       javaScriptEnabled: true,
       ignoreHTTPSErrors: true,
@@ -220,16 +285,32 @@ export class BrowserService {
 
   /**
    * Create a new page
+   * When using persistent context, reuse the existing first page to preserve state
    */
   public async createPage(context: BrowserContext, viewport: {width: number, height: number}): Promise<Page> {
+    // If using persistent context, get the first existing page instead of creating a new one
+    // This preserves the browser state and avoids creating additional windows
+    if (this.persistentContext) {
+      const pages = this.persistentContext.pages();
+      if (pages.length > 0) {
+        return pages[0];
+      }
+    }
     const page = await context.newPage();
     return page;
   }
 
   /**
    * Clean up resources
+   * When using persistent context, only close the page, keep browser running to preserve state
    */
   public async cleanup(browser: Browser | null, page: Page | null): Promise<void> {
+    // When using persistent context, never close the browser - state must be preserved
+    if (this.isUsingPersistentContext()) {
+      logger.debug(`Persistent context mode - keeping browser open for state preservation`);
+      return;
+    }
+
     if (!this.isDebugMode) {
       if (page) {
         await page

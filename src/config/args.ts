@@ -47,3 +47,15 @@ export function parseTransportConfig(): TransportConfig {
 export function isDebugMode(): boolean {
   return process.argv.includes("--debug");
 }
+
+/**
+ * Get user data directory for browser persistence
+ * @returns User data directory path or undefined if not specified
+ */
+export function getUserDataDir(): string | undefined {
+  const userDataDirArg = process.argv.find((arg) => arg.startsWith("--user-data-dir="));
+  if (userDataDirArg) {
+    return userDataDirArg.split("=")[1];
+  }
+  return undefined;
+}

@@ -26,32 +26,37 @@ export class WebContentProcessor {
           waitUntil: this.options.waitUntil,
         });
       } catch (gotoError: any) {
-        // If it's a timeout error, try to retrieve page content
-        if (gotoError.message.includes("Timeout") || gotoError.message.includes("timeout")) {
-          logger.warn(`${this.logPrefix} Navigation timeout: ${gotoError.message}. Attempting to retrieve content anyway...`);
-          
+        // If it's a timeout or connection error, try to retrieve page content
+        const errorMsg = gotoError.message.toLowerCase();
+        const isTimeoutError = errorMsg.includes("timeout") ||
+                              errorMsg.includes("timed_out") ||
+                              errorMsg.includes("timed out") ||
+                              errorMsg.includes("connection");
+        if (isTimeoutError) {
+          logger.warn(`${this.logPrefix} Navigation error: ${gotoError.message}. Attempting to retrieve content anyway...`);
+
           // Try to retrieve page content
           try {
             // Directly get page information without waiting for page stability
             const { pageTitle, html } = await this.safelyGetPageInfo(page, url);
-            
+
             // If content is retrieved, process and return it
             if (html && html.trim().length > 0) {
-              logger.info(`${this.logPrefix} Successfully retrieved content despite timeout, length: ${html.length}`);
-              
+              logger.info(`${this.logPrefix} Successfully retrieved content despite error, length: ${html.length}`);
+
               const processedContent = await this.processContent(html, url);
               const formattedContent = `Title: ${pageTitle}\nURL: ${url}\nContent:\n\n${processedContent}`;
-              
+
               return {
                 success: true,
                 content: formattedContent,
               };
             }
           } catch (retrieveError: any) {
-            logger.error(`${this.logPrefix} Failed to retrieve content after timeout: ${retrieveError.message}`);
+            logger.error(`${this.logPrefix} Failed to retrieve content after error: ${retrieveError.message}`);
           }
         }
-        
+
         // If unable to retrieve content or it's not a timeout error, continue to throw the original error
         throw gotoError;
       }
@@ -97,11 +102,14 @@ export class WebContentProcessor {
         }
       }
 
+      logger.info(`${this.logPrefix} Waiting for page stability...`);
       // Wait for the page to stabilize before getting content
       await this.ensurePageStability(page);
-      
+      logger.info(`${this.logPrefix} Page stability check passed, getting page info...`);
+
       // Safely retrieve page title and content
       const { pageTitle, html } = await this.safelyGetPageInfo(page, url);
+      logger.info(`${this.logPrefix} Page info retrieved: title=${pageTitle}, htmlLength=${html?.length || 0}`);
 
       if (!html) {
         logger.warn(`${this.logPrefix} Browser returned empty content`);
@@ -141,17 +149,19 @@ export class WebContentProcessor {
   // Added method: Ensure page stability
   private async ensurePageStability(page: any): Promise<void> {
     try {
+      logger.info(`${this.logPrefix} Checking document.readyState...`);
       // Check if there are ongoing network requests or navigation
       await page.waitForFunction(
         () => {
           return window.document.readyState === 'complete';
-        }, 
+        },
         { timeout: this.options.timeout }
       );
-      
+      logger.info(`${this.logPrefix} Document is complete, waiting 500ms...`);
+
       // Wait an extra short time to ensure page stability
       await page.waitForTimeout(500);
-      
+
       logger.info(`${this.logPrefix} Page has stabilized`);
     } catch (error) {
       logger.warn(`${this.logPrefix} Error ensuring page stability: ${error instanceof Error ? error.message : String(error)}`);
