@@ -214,7 +214,7 @@ export class WebContentProcessor {
     return { pageTitle, html };
   }
 
-  private async processContent(html: string, url: string): Promise<string> {
+  public async processContent(html: string, url: string): Promise<string> {
     let contentToProcess = html;
 
     // Extract main content if needed

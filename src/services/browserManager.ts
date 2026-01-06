@@ -1,5 +1,6 @@
 import { Browser, BrowserContext, Page } from "playwright";
 import { BrowserService } from "./browserService.js";
+import { getExtensionBridge, ExtensionBridge } from "./extensionBridge.js";
 import { FetchOptions } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 
@@ -13,6 +14,7 @@ class BrowserManager {
   private context: BrowserContext | null = null;
   private page: Page | null = null;
   private browserService: BrowserService | null = null;
+  private extensionBridge: ExtensionBridge | null = null;
   private initialized = false;
 
   private constructor() {}
@@ -28,9 +30,19 @@ class BrowserManager {
   }
 
   /**
-   * Initialize browser and context if not already done
+   * Initialize browser, context, and extension bridge if not already done
    */
   public async initialize(options: FetchOptions): Promise<void> {
+    // Start extension bridge first if needed (before the early return)
+    if (options.interactive) {
+      if (!this.extensionBridge) {
+        logger.info("[BrowserManager] Starting extension bridge for interactive mode...");
+        this.extensionBridge = getExtensionBridge();
+        await this.extensionBridge.start();
+        logger.info("[BrowserManager] Extension bridge started");
+      }
+    }
+
     if (this.initialized && this.browser && this.context) {
       logger.debug("[BrowserManager] Browser already initialized, reusing...");
       return;

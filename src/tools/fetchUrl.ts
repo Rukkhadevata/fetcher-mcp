@@ -1,5 +1,6 @@
 import { WebContentProcessor } from "../services/webContentProcessor.js";
 import { browserManager } from "../services/browserManager.js";
+import { getExtensionBridge } from "../services/extensionBridge.js";
 import { FetchOptions } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { validateUrlProtocol } from "../utils/urlValidator.js";
@@ -9,7 +10,7 @@ import { validateUrlProtocol } from "../utils/urlValidator.js";
  */
 export const fetchUrlTool = {
   name: "fetch_url",
-  description: "Retrieve web page content from a specified URL",
+  description: "Retrieve web page content from a specified URL. Use interactive=true to let user select specific content element.",
   inputSchema: {
     type: "object",
     properties: {
@@ -63,6 +64,16 @@ export const fetchUrlTool = {
         description:
           "Whether to enable debug mode (showing browser window), overrides the --debug command line flag if specified",
       },
+      interactive: {
+        type: "boolean",
+        description:
+          "Enable interactive mode - wait for user to click 'Fetch' button or select an element. Default is false. Extension required.",
+      },
+      selectMode: {
+        type: "boolean",
+        description:
+          "When interactive=true, force element selection mode. User must select a specific element. Default is false.",
+      },
     },
     required: ["url"],
   },
@@ -81,9 +92,14 @@ export async function fetchUrl(args: any) {
   // Validate URL protocol for security (only allow HTTP and HTTPS)
   validateUrlProtocol(url);
 
+  // Check interactive mode first (needed for waitUntil default)
+  const isInteractive = args?.interactive === true;
+
   const options: FetchOptions = {
-    timeout: Number(args?.timeout) || 60000,  // 增加到 60 秒
-    waitUntil: String(args?.waitUntil || "load") as
+    timeout: Number(args?.timeout) || 60000,
+    // In interactive mode, default to 'domcontentloaded' for faster initial display
+    // User can see the content and interact while resources continue loading
+    waitUntil: String(args?.waitUntil || (isInteractive ? "domcontentloaded" : "load")) as
       | "load"
       | "domcontentloaded"
       | "networkidle"
@@ -95,6 +111,8 @@ export async function fetchUrl(args: any) {
     navigationTimeout: Number(args?.navigationTimeout) || 10000,
     disableMedia: args?.disableMedia !== false,
     debug: args?.debug,
+    interactive: isInteractive,
+    selectMode: args?.selectMode === true,
   };
 
   // Create content processor
@@ -111,7 +129,12 @@ export async function fetchUrl(args: any) {
     // Get a new page (new tab)
     const page = await browserManager.getPage();
 
-    // Navigate to the URL with auto-retry for timeout/connection errors
+    // Check if interactive mode
+    if (options.interactive) {
+      return await handleInteractiveFetch(page, url, processor, options);
+    }
+
+    // Normal mode with auto-retry
     const result = await navigateWithRetry(page, url, processor, options);
 
     return {
@@ -124,8 +147,86 @@ export async function fetchUrl(args: any) {
 }
 
 /**
+ * Handle interactive fetch - wait for user to select content
+ * Uses extensionBridge for WebSocket communication with the extension
+ */
+async function handleInteractiveFetch(
+  page: any,
+  url: string,
+  processor: WebContentProcessor,
+  options: FetchOptions
+): Promise<{ content: [{ type: string; text: string }] }> {
+  logger.info(`[FetchURL] Interactive mode enabled for ${url}`);
+
+  // In interactive mode, navigate to the page and handle errors gracefully
+  // The page should remain accessible even if "load" event doesn't fire
+  logger.info(`[FetchURL] Navigating to ${url}...`);
+  try {
+    await page.goto(url, {
+      timeout: options.timeout,
+      waitUntil: options.waitUntil,
+    });
+    logger.info(`[FetchURL] Page loaded successfully`);
+  } catch (error: any) {
+    // In interactive mode, don't let navigation errors prevent user interaction
+    // The page may still be accessible (content loaded but "load" event pending)
+    logger.warn(`[FetchURL] Page navigation warning: ${error.message}`);
+    logger.info(`[FetchURL] Proceeding with interactive mode - page should be accessible`);
+  }
+
+  logger.info(`[FetchURL] Waiting for user to select content...`);
+
+  // Use extensionBridge to wait for user interaction via WebSocket
+  const bridge = getExtensionBridge();
+  const result = await bridge.waitForInteraction();
+
+  logger.info(`[FetchURL] Received user selection: ${result.type}`);
+
+  // Process based on user action
+  if (result.type === 'cancelled' || result.type === 'selection_cancelled') {
+    throw new Error("User cancelled the fetch operation");
+  }
+
+  // If user selected an element
+  if (result.type === 'element_selected') {
+    // Use the selected HTML
+    const html = result.html || '';
+    const pageTitle = result.title || '';
+
+    // Process the selected content
+    const processedContent = await processor.processContent(html, url);
+    const formattedContent = `Title: ${pageTitle}\nURL: ${url}\nContent:\n\n${processedContent}`;
+
+    return {
+      content: [{ type: "text", text: formattedContent }],
+    };
+  }
+
+  // If user clicked "Fetch Full Page"
+  if (result.type === 'fetch_full') {
+    // Use the full page content
+    const html = result.html || '';
+
+    // Process the content
+    const processedContent = await processor.processContent(html, url);
+    const formattedContent = `Title: ${result.title || ''}\nURL: ${url}\nContent:\n\n${processedContent}`;
+
+    return {
+      content: [{ type: "text", text: formattedContent }],
+    };
+  }
+
+  // Fallback: navigate and fetch normally
+  logger.warn(`[FetchURL] Unknown result type: ${result.type}, falling back to normal fetch`);
+  const navResult = await navigateWithRetry(page, url, processor, options);
+
+  return {
+    content: [{ type: "text", text: navResult.content }],
+  };
+}
+
+/**
  * Navigate to URL with automatic retry on timeout/connection errors
- * This helps when proxy extensions need time to initialize on new tabs
  */
 async function navigateWithRetry(
   page: any,

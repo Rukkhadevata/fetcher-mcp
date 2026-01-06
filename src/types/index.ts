@@ -8,6 +8,8 @@ export interface FetchOptions {
     navigationTimeout: number;
     disableMedia: boolean;
     debug?: boolean;
+    interactive?: boolean;  // Wait for user to select element
+    selectMode?: boolean;   // Force element selection mode
   }
   
   export interface FetchResult {

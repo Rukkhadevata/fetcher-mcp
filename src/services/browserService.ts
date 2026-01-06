@@ -1,7 +1,7 @@
 import { Browser, BrowserContext, Page, chromium } from "playwright";
 import { logger } from "../utils/logger.js";
 import { FetchOptions } from "../types/index.js";
-import { getUserDataDir } from "../config/index.js";
+import { getUserDataDir, getAllExtensionsPaths } from "../config/index.js";
 
 /**
  * Service for managing browser instances with anti-detection features
@@ -38,6 +38,13 @@ export class BrowserService {
    */
   public isUsingPersistentContext(): boolean {
     return this.userDataDir !== undefined;
+  }
+
+  /**
+   * Check if interactive mode is enabled
+   */
+  public isInteractiveMode(): boolean {
+    return this.options.interactive === true;
   }
 
   /**
@@ -143,11 +150,32 @@ export class BrowserService {
 
   /**
    * Get the extensions directory path from command line argument
+   * Supports multiple paths separated by semicolon (Windows) or comma
+   * Returns comma-separated paths for Chrome's --load-extension argument
+   * Converts relative paths to absolute paths
    */
   private getExtensionsPath(): string | undefined {
     const extArg = process.argv.find((arg) => arg.startsWith("--load-extension="));
     if (extArg) {
-      return extArg.split("=")[1];
+      const pathValue = extArg.split("=")[1];
+      // Split by semicolon or comma
+      const paths = pathValue.split(/[;,]/).map(p => p.trim()).filter(p => p.length > 0);
+
+      if (paths.length > 0) {
+        // Convert relative paths to absolute
+        const absolutePaths = paths.map(p => {
+          if (p.match(/^[a-zA-Z]:[/\\]/) || p.startsWith('/')) {
+            // Already an absolute path
+            return p;
+          }
+          // Convert relative path to absolute using project root
+          const projectRoot = process.cwd();
+          return `${projectRoot}/${p}`.replace(/\\/g, '/').replace(/\/+/g, '/');
+        });
+
+        // Join with comma for Chrome
+        return absolutePaths.join(",");
+      }
     }
     return undefined;
   }
@@ -157,12 +185,17 @@ export class BrowserService {
    * When userDataDir is specified, uses launchPersistentContext to maintain browser state
    */
   public async createBrowser(): Promise<Browser> {
-    const viewport = this.getRandomViewport();
     const extensionsPath = this.getExtensionsPath();
 
     try {
       // If userDataDir is specified, use launchPersistentContext for persistent state
       if (this.userDataDir) {
+        logger.debug(`[BrowserService] userDataDir: ${this.userDataDir}`);
+        logger.debug(`[BrowserService] extensionsPath: ${extensionsPath}`);
+        logger.debug(`[BrowserService] isDebugMode: ${this.isDebugMode}`);
+
+        // For persistent context, let Chrome determine window size automatically
+        // This ensures position:fixed elements work correctly with the actual viewport
         const args: string[] = [
           '--disable-blink-features=AutomationControlled',
           '--disable-features=IsolateOrigins,site-per-process',
@@ -171,7 +204,6 @@ export class BrowserService {
           '--disable-dev-shm-usage',
           '--disable-webgl',
           '--disable-infobars',
-          '--window-size=' + viewport.width + ',' + viewport.height,
         ];
 
         // Load extensions if specified
@@ -179,12 +211,16 @@ export class BrowserService {
           // Both --disable-extensions-except and --load-extension are required
           args.push('--disable-extensions-except=' + extensionsPath);
           args.push('--load-extension=' + extensionsPath);
+          logger.debug(`[BrowserService] Extension args added: --load-extension=${extensionsPath}`);
         }
+
+        logger.debug(`[BrowserService] All args: ${args.join(' ')}`);
 
         const context = await chromium.launchPersistentContext(this.userDataDir, {
           headless: !this.isDebugMode,
           channel: 'chromium',
-          args: args
+          args: args,
+          viewport: null,  // null makes viewport depend on host window size defined by OS
         });
         // Store the persistent context for later use
         this.persistentContext = context;
@@ -193,6 +229,8 @@ export class BrowserService {
       }
 
       // Default: use standard launch without userDataDir
+      // For non-persistent mode, random viewport helps fingerprinting evasion
+      const viewport = this.getRandomViewport();
       return await chromium.launch({
         headless: !this.isDebugMode,
         args: [
@@ -276,10 +314,10 @@ export class BrowserService {
 
     // Set up anti-detection measures
     await this.setupAntiDetection(context);
-    
+
     // Configure media handling
     await this.setupMediaHandling(context);
-    
+
     return { context, viewport };
   }
 

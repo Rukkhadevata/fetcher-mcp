@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": " fetcher-mcp",
+  "version": "1.0.5",
+  "description": "Interactive page fetch control with element selection for fetcher-mcp",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "icons": {
+    "16": "icon.png",
+    "48": "icon.png",
+    "128": "icon.png"
+  }
+}
